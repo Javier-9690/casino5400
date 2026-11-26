@@ -16,3 +16,7 @@ Tabla de 11 columnas con ajuste de texto, encabezado fijo, desplazamiento vertic
 
 ### Versión 9 — Eliminación masiva
 En Registros, aplica filtros y selecciona «Eliminar registros filtrados». Se muestra el alcance y número total de filas de todas las páginas. Introduce ADMIN_PASSWORD (la misma clave de ingreso) y confirma. Sin filtros restrictivos se advierte explícitamente que se eliminarán todos los registros actuales. La confirmación caduca a los 30 minutos. No se permite eliminar durante una importación activa en la misma instancia. No requiere migraciones de base de datos. Realiza un respaldo antes de eliminar; la operación es irreversible.
+
+
+## V10: exportación
+Excel (.xlsx) con columnas separadas, encabezados, autofiltro, fechas y RUT/tarjetas como texto. CSV con BOM UTF-8 y directiva sep=; para Excel de escritorio; otros lectores CSV pueden requerir omitir la primera línea. Ambos respetan los filtros aplicados y exportan todas las páginas.

@@ -6,7 +6,10 @@ from flask import Flask, render_template, request, redirect, url_for, session, f
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import select, delete as sql_delete, func
 from itsdangerous import URLSafeTimedSerializer, BadSignature
-from openpyxl import load_workbook
+from openpyxl import load_workbook, Workbook
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.utils import get_column_letter
 app=Flask(__name__)
 app.secret_key=os.getenv('SECRET_KEY') or secrets.token_hex(32)
 url=os.getenv('DATABASE_URL','sqlite:///casino.db')
@@ -190,8 +193,31 @@ def delete(id):csrf();db.session.delete(db.get_or_404(Entry,id));db.session.comm
 @app.get('/exportar')
 @protected
 def export():
- out=io.StringIO();w=csv.writer(out,delimiter=';');w.writerow(HEAD)
+ out=io.StringIO(newline='');out.write('sep=;\r\n');w=csv.writer(out,delimiter=';',lineterminator='\r\n');w.writerow(HEAD)
  for x in db.session.scalars(filtered().order_by(Entry.day)):
   vals=[str(getattr(x,k) or '') for k in FIELDS];w.writerow(["'"+v if v.startswith(('=','+','-','@','\t','\r')) else v for v in vals])
- return Response('\ufeff'+out.getvalue(),mimetype='text/csv',headers={'Content-Disposition':'attachment; filename=consumos.csv'})
+ return Response('\ufeff'+out.getvalue(),content_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename=consumos.csv'})
+@app.get('/exportar-excel')
+@protected
+def export_excel():
+ wb=Workbook(write_only=True); ws=wb.create_sheet('Consumos')
+ ws.freeze_panes='A2'
+ for i,width in enumerate([38,19,23,24,40,26,38,15,14,18],1):
+  ws.column_dimensions[get_column_letter(i)].width=width
+ header=[]
+ for label in HEAD:
+  cell=WriteOnlyCell(ws,value=label);cell.font=Font(bold=True,color='FFFFFF');cell.fill=PatternFill('solid',fgColor='B42318');cell.alignment=Alignment(wrap_text=True);header.append(cell)
+ ws.append(header); count=1
+ for x in db.session.scalars(filtered().order_by(Entry.day,Entry.id).execution_options(yield_per=1000)):
+  row=[]
+  for key in FIELDS:
+   val=getattr(x,key)
+   cell=WriteOnlyCell(ws,value=val if val is not None else '')
+   if key=='day':cell.number_format='dd/mm/yyyy'
+   else:cell.data_type='s';cell.number_format='@'
+   row.append(cell)
+  ws.append(row);count+=1
+ ws.auto_filter.ref=f'A1:J{count}'
+ out=io.BytesIO();wb.save(out)
+ return Response(out.getvalue(),mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename=consumos.xlsx'})
 if __name__=='__main__':app.run(port=8000)
