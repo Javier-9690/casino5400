@@ -4,7 +4,8 @@ from collections import Counter, defaultdict
 from functools import wraps
 from flask import Flask, render_template, request, redirect, url_for, session, flash, Response, abort, jsonify
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import select
+from sqlalchemy import select, delete as sql_delete, func
+from itsdangerous import URLSafeTimedSerializer, BadSignature
 from openpyxl import load_workbook
 app=Flask(__name__)
 app.secret_key=os.getenv('SECRET_KEY') or secrets.token_hex(32)
@@ -42,15 +43,17 @@ def login():
  return render_template('login.html')
 @app.post('/logout')
 def logout(): csrf();session.clear();return redirect(url_for('login'))
-def filtered():
- q=select(Entry); start=request.args.get('start','');end=request.args.get('end','');service=request.args.get('service','');company=request.args.get('company','');search=request.args.get('q','')
+FILTER_KEYS=('start','end','service','company','aramark','q')
+def filtered(args=None):
+ args=request.args if args is None else args
+ q=select(Entry); start=args.get('start','');end=args.get('end','');service=args.get('service','');company=args.get('company','');search=args.get('q','')
  for val,op in [(start,lambda d: Entry.day>=d),(end,lambda d: Entry.day<=d)]:
   if val:
    try:q=q.where(op(date.fromisoformat(val)))
    except ValueError:abort(400)
  if service in SERVICES:q=q.where(Entry.service==service)
  if company:q=q.where(Entry.company==company)
- if request.args.get('aramark')=='exclude':
+ if args.get('aramark')=='exclude':
   q=q.where(db.or_(Entry.company.is_(None), ~Entry.company.ilike('%aramark%')))
  if search:q=q.where(db.or_(Entry.name.ilike('%'+search+'%'),Entry.rut.ilike('%'+search+'%')))
  return q
@@ -141,7 +144,46 @@ def import_progress(job):
 @protected
 def records():
  page=request.args.get('page',1,type=int); p=db.paginate(filtered().order_by(Entry.day.desc(),Entry.id.desc()),page=max(1,page),per_page=50,error_out=False)
- return render_template('records.html',p=p,choices=db.session.scalars(select(Entry.company).distinct().order_by(Entry.company)).all())
+ if 'csrf' not in session: session['csrf']=secrets.token_hex(24)
+ filters={k:request.args.get(k,'') for k in FILTER_KEYS}
+ # Sign the applied filters and the exact scope shown, not the form's unsaved values.
+ scope=filtered(filters).with_only_columns(Entry.id).subquery()
+ count,max_id=db.session.execute(select(func.count(),func.max(scope.c.id))).one()
+ token=URLSafeTimedSerializer(app.secret_key,salt='bulk-delete-v1').dumps(dict(filters=filters,count=count,max_id=max_id,owner=session['csrf']))
+ active=any(filters[k] for k in ('start','end','service','company','q')) or filters['aramark']=='exclude'
+ return render_template('records.html',p=p,bulk_count=count,bulk_token=token,bulk_active=active,bulk_filters=filters,choices=db.session.scalars(select(Entry.company).distinct().order_by(Entry.company)).all())
+@app.post('/eliminar-masivo')
+@protected
+def bulk_delete():
+ csrf()
+ try:
+  payload=URLSafeTimedSerializer(app.secret_key,salt='bulk-delete-v1').loads(request.form.get('scope',''),max_age=1800)
+ except BadSignature:
+  flash('La confirmación caducó o no es válida. Aplica nuevamente los filtros.');return redirect(url_for('records'))
+ if payload.get('owner')!=session.get('csrf'):abort(403)
+ filters=payload['filters']; back=url_for('records',**{k:v for k,v in filters.items() if v})
+ password=os.getenv('ADMIN_PASSWORD')
+ if not password or not secrets.compare_digest(request.form.get('password','').encode('utf-8'),password.encode('utf-8')):
+  flash('Clave de ingreso incorrecta. No se eliminó ningún registro.');return redirect(back)
+ if request.form.get('confirm')!='yes':
+  flash('Debes confirmar la eliminación definitiva.');return redirect(back)
+ if not payload['count'] or payload['max_id'] is None:
+  flash('No existen registros para eliminar.');return redirect(back)
+ # Reject invalid selectors rather than silently broadening a destructive query.
+ if filters['service'] not in ['',*SERVICES] or filters['aramark'] not in ['', 'include','exclude']:
+  abort(400)
+ with _job_lock:
+  if any(v['status']=='running' for v in _jobs.values()):
+   flash('Hay una importación en curso. No se eliminaron registros.');return redirect(back)
+  try:
+   ids=filtered(filters).with_only_columns(Entry.id).where(Entry.id<=payload['max_id'])
+   result=db.session.execute(sql_delete(Entry).where(Entry.id.in_(ids)).execution_options(synchronize_session=False))
+   if result.rowcount!=payload['count']:
+    db.session.rollback();flash('Los registros cambiaron desde la confirmación. Revisa el filtro antes de volver a intentar.');return redirect(back)
+   db.session.commit()
+  except Exception:
+   db.session.rollback();app.logger.exception('Error en eliminación masiva');flash('No se pudo completar la eliminación. Revisa los registros.');return redirect(back)
+ flash(f'Se eliminaron {result.rowcount:,} registros de forma definitiva.'.replace(',','.'));return redirect(back)
 @app.post('/eliminar/<int:id>')
 @protected
 def delete(id):csrf();db.session.delete(db.get_or_404(Entry,id));db.session.commit();flash('Registro eliminado');return redirect(url_for('records'))

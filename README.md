@@ -10,3 +10,9 @@ Logos originales incluidos en static/img y etiquetas numéricas permanentes en c
 
 ## Versión 7.0 — Filtro Aramark
 En el dashboard y registros, seleccionar Incluir Aramark (predeterminado) o Excluir Aramark y pulsar Filtrar. La exclusión opera sobre el campo Company, sin distinguir mayúsculas, buscando la cadena Aramark. Las empresas vacías se conservan. Los indicadores, gráficos, conclusiones y CSV respetan el filtro. No elimina registros ni modifica tablas. Si se combina con una empresa específica, ambos filtros se aplican simultáneamente.
+
+### V8: registros compactos
+Tabla de 11 columnas con ajuste de texto, encabezado fijo, desplazamiento vertical y botón de eliminación compacto. Se mantienen 50 registros por página y los filtros al navegar. En pantallas pequeñas se permite desplazamiento horizontal.
+
+### Versión 9 — Eliminación masiva
+En Registros, aplica filtros y selecciona «Eliminar registros filtrados». Se muestra el alcance y número total de filas de todas las páginas. Introduce ADMIN_PASSWORD (la misma clave de ingreso) y confirma. Sin filtros restrictivos se advierte explícitamente que se eliminarán todos los registros actuales. La confirmación caduca a los 30 minutos. No se permite eliminar durante una importación activa en la misma instancia. No requiere migraciones de base de datos. Realiza un respaldo antes de eliminar; la operación es irreversible.
