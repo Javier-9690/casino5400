@@ -71,7 +71,7 @@ def dashboard():
   c,num=companies.most_common(1)[0];conclusions.append(f'{c} concentra {num/n:.1%} de los registros. {sum(v-1 for v in repeats.values() if v>1):,} registros adicionales por mismo RUT, fecha y servicio requieren revisión, no se descuentan automáticamente.')
   conclusions.append(f'{missing:,} registros sin hora quedan fuera del análisis horario. Los accesos son una aproximación al consumo, no una confirmación de entrega de raciones.')
  dates=sorted(days); hs=[f'{i:02}' for i in range(24)]
- charts=[dict(title='Evolución diaria',labels=dates,series={s:[days[d][s] for d in dates] for s in SERVICES}),dict(title='Demanda por hora',labels=hs,series={s:[hours[h][s] for h in hs] for s in SERVICES})]
+ charts=[dict(title='Evolución diaria · Total de accesos',labels=dates,series={'TOTAL':[sum(days[d].values()) for d in dates]}),dict(title='Evolución diaria por servicio',labels=dates,series={s:[days[d][s] for d in dates] for s in SERVICES}),dict(title='Demanda por hora',labels=hs,series={s:[hours[h][s] for h in hs] for s in SERVICES})]
  return render_template('dashboard.html',n=n,totals=totals,people=len(people),days=len(days),charts=charts,companies=companies.most_common(12),kinds=kinds.most_common(),gates=gates.most_common(),conclusions=conclusions,choices=db.session.scalars(select(Entry.company).distinct().order_by(Entry.company)).all())
 @app.route('/importar',methods=['GET','POST'])
 @protected
@@ -114,6 +114,4 @@ def export():
  for x in db.session.scalars(filtered().order_by(Entry.day)):
   vals=[str(getattr(x,k) or '') for k in FIELDS];w.writerow(["'"+v if v.startswith(('=','+','-','@','\t','\r')) else v for v in vals])
  return Response('\ufeff'+out.getvalue(),mimetype='text/csv',headers={'Content-Disposition':'attachment; filename=consumos.csv'})
-from census_routes import register
-register(app,db,Entry,protected,csrf,clean)
 if __name__=='__main__':app.run(port=8000)
