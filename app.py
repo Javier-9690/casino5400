@@ -1,8 +1,8 @@
-import os, re, hashlib, csv, io, secrets
+import os, re, hashlib, csv, io, secrets, threading, time as walltime
 from datetime import datetime, date, time
 from collections import Counter, defaultdict
 from functools import wraps
-from flask import Flask, render_template, request, redirect, url_for, session, flash, Response, abort
+from flask import Flask, render_template, request, redirect, url_for, session, flash, Response, abort, jsonify
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import select
 from openpyxl import load_workbook
@@ -73,32 +73,68 @@ def dashboard():
  dates=sorted(days); hs=[f'{i:02}' for i in range(24)]
  charts=[dict(title='Evolución diaria · Total de accesos',labels=dates,series={'TOTAL':[sum(days[d].values()) for d in dates]}),dict(title='Evolución diaria por servicio',labels=dates,series={s:[days[d][s] for d in dates] for s in SERVICES}),dict(title='Demanda por hora',labels=hs,series={s:[hours[h][s] for h in hs] for s in SERVICES})]
  return render_template('dashboard.html',n=n,totals=totals,people=len(people),days=len(days),charts=charts,companies=companies.most_common(12),kinds=kinds.most_common(),gates=gates.most_common(),conclusions=conclusions,choices=db.session.scalars(select(Entry.company).distinct().order_by(Entry.company)).all())
+# One background import per instance; database records are committed atomically.
+_jobs={}
+_job_lock=threading.Lock()
+def update_job(job, **values):
+ with _job_lock: _jobs[job].update(values)
+def run_import(job, payload):
+ with app.app_context():
+  added=duplicate=invalid=0; errors=[]; wb=None; processed=0
+  try:
+   update_job(job,stage='Leyendo Excel',percent=None)
+   wb=load_workbook(io.BytesIO(payload),read_only=True,data_only=True); sheet=wb.active; it=sheet.values
+   header=[clean(v).casefold() for v in next(it)]; idx=[header.index(h.casefold()) for h in HEAD]
+   total=max(0,(sheet.max_row or 1)-1) or None
+   update_job(job,stage='Consultando registros existentes',total=total)
+   seen=set(db.session.scalars(select(Entry.fingerprint)).all())
+   for i,r in enumerate(it,2):
+    processed=i-1
+    if any(v is not None for v in r):
+     try:
+      vals=[r[j] if j<len(r) else None for j in idx]; d=vals[7]; t=vals[8]; d=d.date() if isinstance(d,datetime) else d if isinstance(d,date) else date.fromisoformat(clean(d)); s=clean(vals[9]).upper()
+      if s not in SERVICES:raise ValueError('Servicio no reconocido')
+      if t is not None: t=t.time() if isinstance(t,datetime) else t; t=time.fromisoformat(clean(t)).strftime('%H:%M:%S')
+      data=dict(zip(FIELDS,[clean(v) for v in vals[:7]]+[d,t or '',s]));data['rut']=re.sub(r'[^0-9Kk]','',data['rut']).upper()
+      if data['event'] and data['event'].casefold()!='door access granted':raise ValueError('Evento no corresponde a acceso concedido')
+      key=hashlib.sha256(repr(tuple(data.values())).encode()).hexdigest()
+      if key in seen:duplicate+=1
+      else:seen.add(key);db.session.add(Entry(fingerprint=key,**data));added+=1
+     except (ValueError,TypeError,IndexError) as e:
+      invalid+=1
+      if len(errors)<10:errors.append(f'Fila {i}: {e}')
+    if processed%100==0:
+     update_job(job,stage='Procesando filas',processed=processed,percent=min(99,int(processed*100/total)) if total else None,added=added,duplicate=duplicate,invalid=invalid)
+   update_job(job,stage='Guardando en base de datos',processed=processed,total=processed,percent=99,added=added,duplicate=duplicate,invalid=invalid)
+   db.session.commit()
+   update_job(job,status='done',stage='Importación completada',percent=100,errors=errors,finished=walltime.time())
+  except Exception as e:
+   db.session.rollback(); app.logger.warning('Importación fallida: %s',type(e).__name__)
+   update_job(job,status='error',stage='No se completó la importación. Verifica encabezados, formato y conexión. No se guardaron cambios de esta carga.',finished=walltime.time())
+  finally:
+   if wb:wb.close()
 @app.route('/importar',methods=['GET','POST'])
 @protected
 def importar():
- if request.method=='POST':
-  csrf(); f=request.files.get('file'); added=duplicate=invalid=0; errors=[]
-  try:
-   if not f or not f.filename.lower().endswith('.xlsx'):raise ValueError('Selecciona un archivo .xlsx')
-   wb=load_workbook(f.stream,read_only=True,data_only=True); sheet=wb.active; it=sheet.values; header=[clean(v).casefold() for v in next(it)]; idx=[header.index(h.casefold()) for h in HEAD]; seen=set(db.session.scalars(select(Entry.fingerprint)).all())
-   for i,r in enumerate(it,2):
-    if not any(v is not None for v in r):continue
-    try:
-     vals=[r[j] if j<len(r) else None for j in idx]; d=vals[7]; t=vals[8]; d=d.date() if isinstance(d,datetime) else d if isinstance(d,date) else date.fromisoformat(clean(d)); s=clean(vals[9]).upper();
-     if s not in SERVICES:raise ValueError('Servicio no reconocido')
-     if t is not None: t=t.time() if isinstance(t,datetime) else t; t=time.fromisoformat(clean(t)).strftime('%H:%M:%S')
-     data=dict(zip(FIELDS,[clean(v) for v in vals[:7]]+[d,t or '',s]));data['rut']=re.sub(r'[^0-9Kk]','',data['rut']).upper()
-     if data['event'] and data['event'].casefold()!='door access granted':raise ValueError('Evento no corresponde a acceso concedido')
-     key=hashlib.sha256(repr(tuple(data.values())).encode()).hexdigest()
-     if key in seen:duplicate+=1;continue
-     seen.add(key);db.session.add(Entry(fingerprint=key,**data));added+=1
-    except (ValueError,TypeError,IndexError) as e:
-     invalid+=1
-     if len(errors)<10:errors.append(f'Fila {i}: {e}')
-   db.session.commit();wb.close();flash(f'Importación: {added} nuevos, {duplicate} repetidos, {invalid} rechazados. '+ ' | '.join(errors))
-  except Exception as e:db.session.rollback();flash('No se completó la importación. Verifica encabezados, formato y conexión a base de datos.');app.logger.warning('Importación fallida: %s',type(e).__name__)
-  return redirect(url_for('importar'))
- return render_template('import.html')
+ if request.method=='GET':return render_template('import.html')
+ csrf();f=request.files.get('file')
+ if not f or not f.filename.lower().endswith('.xlsx'):return jsonify(error='Selecciona un archivo .xlsx'),400
+ payload=f.read()
+ with _job_lock:
+  for k,v in list(_jobs.items()):
+   if v.get('finished',float('inf'))<walltime.time()-3600:del _jobs[k]
+  if any(v['status']=='running' for v in _jobs.values()):return jsonify(error='Ya hay una importación en curso. Intenta nuevamente cuando termine.'),409
+  job=secrets.token_urlsafe(24);_jobs[job]=dict(status='running',stage='Preparando importación',percent=None,processed=0,total=None,added=0,duplicate=0,invalid=0,owner=session['csrf'])
+ threading.Thread(target=run_import,args=(job,payload),daemon=True).start()
+ return jsonify(job=job),202
+@app.get('/importar/progreso/<job>')
+@protected
+def import_progress(job):
+ with _job_lock:
+  info=_jobs.get(job)
+  if not info or info['owner']!=session.get('csrf'):return jsonify(error='Importación no disponible. Revisa los registros antes de reintentar.'),404
+  result={k:v for k,v in info.items() if k!='owner'}
+ response=jsonify(result);response.headers['Cache-Control']='no-store';return response
 @app.get('/registros')
 @protected
 def records():

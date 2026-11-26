@@ -77,3 +77,6 @@ svg .point:focus{stroke:#111;stroke-width:3;outline:none}
   .logo-left,.logo-right{justify-self:center}
   .logo-left img,.logo-right img{max-width:100%;max-height:38px}
 }
+
+/* Seguimiento de importación */
+.import-progress{border-left:5px solid var(--red)}.progress-heading{display:flex;justify-content:space-between;align-items:center;gap:12px}.progress-heading h2{margin:0}.progress-heading strong{font-size:24px;color:var(--red);font-variant-numeric:tabular-nums}.import-progress progress{display:block;width:100%;height:18px;accent-color:var(--red);border:0;border-radius:999px;overflow:hidden;background:#f1e6e5}.import-progress progress::-webkit-progress-bar{background:#f1e6e5;border-radius:999px}.import-progress progress::-webkit-progress-value{background:linear-gradient(90deg,var(--dark),var(--orange));border-radius:999px;transition:width .25s}.import-progress progress::-moz-progress-bar{background:var(--red)}.progress-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:18px 0}.progress-stats div{background:#f7f7f8;border:1px solid var(--border);padding:12px;border-radius:10px;color:var(--muted)}.progress-stats strong{display:block;font-size:23px;color:var(--ink)}.failed{border-left-color:#b42318}button:disabled{opacity:.6;cursor:wait} [hidden]{display:none!important}
