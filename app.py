@@ -50,6 +50,8 @@ def filtered():
    except ValueError:abort(400)
  if service in SERVICES:q=q.where(Entry.service==service)
  if company:q=q.where(Entry.company==company)
+ if request.args.get('aramark')=='exclude':
+  q=q.where(db.or_(Entry.company.is_(None), ~Entry.company.ilike('%aramark%')))
  if search:q=q.where(db.or_(Entry.name.ilike('%'+search+'%'),Entry.rut.ilike('%'+search+'%')))
  return q
 @app.get('/')
