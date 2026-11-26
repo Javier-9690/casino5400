@@ -4,3 +4,6 @@ Subir los archivos de esta carpeta a un repositorio GitHub privado. En Render cr
 ## Versión 3 — Casino exclusivamente
 
 Basada en la primera versión. No incluye rutas ni tablas nuevas de censo; las tablas que pudieran existir en una base anterior no se borran. Mantener DATABASE_URL para conservar los consumos. Estética basada en Reportabilidad5400 (cabecera roja, navegación centrada, tarjetas y filtros). Los nombres de marca se muestran como texto. Gráficos SVG de líneas sin dependencias externas: total diario, servicios diarios y distribución horaria acumulada. Los días sin registros filtrados no se muestran como cero; el gráfico conecta fechas observadas. Se pueden ocultar series y consultar puntos. Los accesos no confirman entrega de raciones.
+
+## Versión 4
+Logos originales incluidos en static/img y etiquetas numéricas permanentes en cada punto de los gráficos. Se conserva el desplazamiento horizontal y la leyenda interactiva. No se modifica el esquema de base de datos.
