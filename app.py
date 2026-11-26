@@ -114,4 +114,6 @@ def export():
  for x in db.session.scalars(filtered().order_by(Entry.day)):
   vals=[str(getattr(x,k) or '') for k in FIELDS];w.writerow(["'"+v if v.startswith(('=','+','-','@','\t','\r')) else v for v in vals])
  return Response('\ufeff'+out.getvalue(),mimetype='text/csv',headers={'Content-Disposition':'attachment; filename=consumos.csv'})
+from census_routes import register
+register(app,db,Entry,protected,csrf,clean)
 if __name__=='__main__':app.run(port=8000)
