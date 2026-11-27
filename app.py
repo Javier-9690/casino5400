@@ -4,7 +4,9 @@ from collections import Counter, defaultdict
 from functools import wraps
 from flask import Flask, render_template, request, redirect, url_for, session, flash, Response, abort, jsonify
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import select, delete as sql_delete, func
+from sqlalchemy import select, delete as sql_delete, func, Index
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from itsdangerous import URLSafeTimedSerializer, BadSignature
 from openpyxl import load_workbook, Workbook
 from openpyxl.cell import WriteOnlyCell
@@ -20,7 +22,11 @@ class Entry(db.Model):
  id=db.Column(db.Integer,primary_key=True)
  fingerprint=db.Column(db.String(64),unique=True,nullable=False)
  name=db.Column(db.String(300)); rut=db.Column(db.String(40)); card=db.Column(db.String(80)); kind=db.Column(db.String(150)); company=db.Column(db.String(300)); event=db.Column(db.String(150)); source=db.Column(db.String(300)); day=db.Column(db.Date,index=True,nullable=False); clock=db.Column(db.String(20)); service=db.Column(db.String(20),index=True,nullable=False)
-with app.app_context(): db.create_all()
+with app.app_context():
+ db.create_all()
+ # create indexes also for databases provisioned by previous versions
+ for name,cols in [('ix_entry_day_id',(Entry.day,Entry.id)),('ix_entry_service_day',(Entry.service,Entry.day)),('ix_entry_company_day',(Entry.company,Entry.day)),('ix_entry_rut_day_service',(Entry.rut,Entry.day,Entry.service))]:
+  Index(name,*cols).create(bind=db.engine,checkfirst=True)
 SERVICES=['DESAYUNO','ALMUERZO','CENA']
 FIELDS=['name','rut','card','kind','company','event','source','day','clock','service']
 HEAD=['Cardholder Name','National Id RUT','Event Card Number','Personnel Type','Company','Event Type','Event Source','Occurrence','Time','Servicios']
@@ -39,8 +45,11 @@ def protected(f):
  return inner
 @app.after_request
 def prevent_auth_cache(response):
- response.headers['Cache-Control']='no-store, private, max-age=0'
- response.headers['Pragma']='no-cache'
+ if request.endpoint=='static':
+  response.headers['Cache-Control']='public, max-age=3600'
+ else:
+  response.headers['Cache-Control']='no-store, private, max-age=0'
+  response.headers['Pragma']='no-cache'
  return response
 @app.route('/login',methods=['GET','POST'])
 def login():
@@ -75,24 +84,35 @@ def filtered(args=None):
 @app.get('/')
 @protected
 def dashboard():
- rows=db.session.scalars(filtered()).all(); totals=Counter(x.service for x in rows); days=defaultdict(Counter); hours=defaultdict(Counter); companies=Counter(); kinds=Counter(); gates=Counter(); people=set(); repeats=Counter(); missing=0
- for x in rows:
-  days[str(x.day)][x.service]+=1;companies[x.company or 'Sin empresa']+=1;kinds[x.kind or 'Sin información']+=1;gates[x.source or 'Sin información']+=1
-  if x.clock:hours[x.clock[:2]][x.service]+=1
-  else:missing+=1
-  if x.rut:people.add(x.rut);repeats[(x.rut,x.day,x.service)]+=1
- n=len(rows); conclusions=[]
+ base=filtered().with_only_columns(Entry.day,Entry.service,Entry.clock,Entry.company,Entry.kind,Entry.source,Entry.rut).subquery()
+ c=base.c
+ def grouped(*cols):
+  return db.session.execute(select(*cols,func.count()).select_from(base).group_by(*cols)).all()
+ totals=Counter(); days=defaultdict(Counter); hours=defaultdict(Counter)
+ for d,service,count in grouped(c.day,c.service):
+  days[str(d)][service]=count;totals[service]+=count
+ hour=func.substr(c.clock,1,2)
+ for h,service,count in grouped(hour,c.service):
+  if h:hours[h][service]=count
+ def counts(col,label):
+  key=func.coalesce(func.nullif(col,''),label)
+  return Counter(dict(grouped(key)))
+ companies=counts(c.company,'Sin empresa');kinds=counts(c.kind,'Sin información');gates=counts(c.source,'Sin información')
+ people,missing=db.session.execute(select(func.count(func.distinct(func.nullif(c.rut,''))),func.count().filter(db.or_(c.clock.is_(None),c.clock==''))).select_from(base)).one()
+ repeated=select((func.count()-1).label('extra')).select_from(base).where(c.rut.is_not(None),c.rut!='').group_by(c.rut,c.day,c.service).having(func.count()>1).subquery()
+ extra=db.session.scalar(select(func.coalesce(func.sum(repeated.c.extra),0)))
+ n=sum(totals.values()); conclusions=[]
  if n:
   top=max(totals,key=totals.get); conclusions.append(f'{top.title()} concentra {totals[top]/n:.1%} de los registros ({totals[top]:,}).')
   peak=max(days,key=lambda d:sum(days[d].values()));conclusions.append(f'El día de mayor demanda fue {peak}, con {sum(days[peak].values()):,} registros. Promedio por día registrado: {n/len(days):,.1f}.')
   for s in SERVICES:
    if any(v[s] for v in hours.values()):
     h=max(hours,key=lambda h:hours[h][s]);conclusions.append(f'{s.title()}: mayor concentración histórica entre {h}:00 y {h}:59 ({hours[h][s]:,} ingresos acumulados).')
-  c,num=companies.most_common(1)[0];conclusions.append(f'{c} concentra {num/n:.1%} de los registros. {sum(v-1 for v in repeats.values() if v>1):,} registros adicionales por mismo RUT, fecha y servicio requieren revisión, no se descuentan automáticamente.')
+  c,num=companies.most_common(1)[0];conclusions.append(f'{c} concentra {num/n:.1%} de los registros. {extra:,} registros adicionales por mismo RUT, fecha y servicio requieren revisión, no se descuentan automáticamente.')
   conclusions.append(f'{missing:,} registros sin hora quedan fuera del análisis horario. Los accesos son una aproximación al consumo, no una confirmación de entrega de raciones.')
  dates=sorted(days); hs=[f'{i:02}' for i in range(24)]
  charts=[dict(title='Evolución diaria · Total de accesos',labels=dates,series={'TOTAL':[sum(days[d].values()) for d in dates]}),dict(title='Evolución diaria por servicio',labels=dates,series={s:[days[d][s] for d in dates] for s in SERVICES}),dict(title='Demanda por hora',labels=hs,series={s:[hours[h][s] for h in hs] for s in SERVICES})]
- return render_template('dashboard.html',n=n,totals=totals,people=len(people),days=len(days),charts=charts,companies=companies.most_common(12),kinds=kinds.most_common(),gates=gates.most_common(),conclusions=conclusions,choices=db.session.scalars(select(Entry.company).distinct().order_by(Entry.company)).all())
+ return render_template('dashboard.html',n=n,totals=totals,people=people,days=len(days),charts=charts,companies=companies.most_common(12),kinds=kinds.most_common(),gates=gates.most_common(),conclusions=conclusions,choices=db.session.scalars(select(Entry.company).distinct().order_by(Entry.company)).all())
 # One background import per instance; database records are committed atomically.
 _jobs={}
 _job_lock=threading.Lock()
@@ -106,8 +126,16 @@ def run_import(job, payload):
    wb=load_workbook(io.BytesIO(payload),read_only=True,data_only=True); sheet=wb.active; it=sheet.values
    header=[clean(v).casefold() for v in next(it)]; idx=[header.index(h.casefold()) for h in HEAD]
    total=max(0,(sheet.max_row or 1)-1) or None
-   update_job(job,stage='Consultando registros existentes',total=total)
-   seen=set(db.session.scalars(select(Entry.fingerprint)).all())
+   update_job(job,stage='Preparando inserción por lotes',total=total)
+   batch=[]
+   insert=pg_insert if db.engine.dialect.name=='postgresql' else sqlite_insert
+   def flush_batch():
+    nonlocal added,duplicate
+    if not batch:return
+    # Deduplicate inside PostgreSQL using the existing unique fingerprint constraint.
+    stmt=insert(Entry.__table__).values(batch).on_conflict_do_nothing(index_elements=['fingerprint']).returning(Entry.id)
+    inserted=len(db.session.execute(stmt).all())
+    added+=inserted;duplicate+=len(batch)-inserted;batch.clear()
    for i,r in enumerate(it,2):
     processed=i-1
     if any(v is not None for v in r):
@@ -118,13 +146,14 @@ def run_import(job, payload):
       data=dict(zip(FIELDS,[clean(v) for v in vals[:7]]+[d,t or '',s]));data['rut']=re.sub(r'[^0-9Kk]','',data['rut']).upper()
       if data['event'] and data['event'].casefold()!='door access granted':raise ValueError('Evento no corresponde a acceso concedido')
       key=hashlib.sha256(repr(tuple(data.values())).encode()).hexdigest()
-      if key in seen:duplicate+=1
-      else:seen.add(key);db.session.add(Entry(fingerprint=key,**data));added+=1
+      batch.append(dict(fingerprint=key,**data))
      except (ValueError,TypeError,IndexError) as e:
       invalid+=1
       if len(errors)<10:errors.append(f'Fila {i}: {e}')
+    if len(batch)>=500:flush_batch()
     if processed%100==0:
      update_job(job,stage='Procesando filas',processed=processed,percent=min(99,int(processed*100/total)) if total else None,added=added,duplicate=duplicate,invalid=invalid)
+   flush_batch()
    update_job(job,stage='Guardando en base de datos',processed=processed,total=processed,percent=99,added=added,duplicate=duplicate,invalid=invalid)
    db.session.commit()
    update_job(job,status='done',stage='Importación completada',percent=100,errors=errors,finished=walltime.time())
@@ -158,12 +187,13 @@ def import_progress(job):
 @app.get('/registros')
 @protected
 def records():
- page=request.args.get('page',1,type=int); p=db.paginate(filtered().order_by(Entry.day.desc(),Entry.id.desc()),page=max(1,page),per_page=50,error_out=False)
+ page=request.args.get('page',1,type=int); p=db.paginate(filtered().order_by(Entry.day.desc(),Entry.id.desc()),page=max(1,page),per_page=50,error_out=False,count=False)
  if 'csrf' not in session: session['csrf']=secrets.token_hex(24)
  filters={k:request.args.get(k,'') for k in FILTER_KEYS}
  # Sign the applied filters and the exact scope shown, not the form's unsaved values.
  scope=filtered(filters).with_only_columns(Entry.id).subquery()
  count,max_id=db.session.execute(select(func.count(),func.max(scope.c.id))).one()
+ p.total=count
  token=URLSafeTimedSerializer(app.secret_key,salt='bulk-delete-v1').dumps(dict(filters=filters,count=count,max_id=max_id,owner=session['csrf']))
  active=any(filters[k] for k in ('start','end','service','company','q')) or filters['aramark']=='exclude'
  return render_template('records.html',p=p,bulk_count=count,bulk_token=token,bulk_active=active,bulk_filters=filters,choices=db.session.scalars(select(Entry.company).distinct().order_by(Entry.company)).all())
@@ -191,8 +221,8 @@ def bulk_delete():
   if any(v['status']=='running' for v in _jobs.values()):
    flash('Hay una importación en curso. No se eliminaron registros.');return redirect(back)
   try:
-   ids=filtered(filters).with_only_columns(Entry.id).where(Entry.id<=payload['max_id'])
-   result=db.session.execute(sql_delete(Entry).where(Entry.id.in_(ids)).execution_options(synchronize_session=False))
+   criteria=filtered(filters).where(Entry.id<=payload['max_id']).whereclause
+   result=db.session.execute(sql_delete(Entry).where(criteria).execution_options(synchronize_session=False))
    if result.rowcount!=payload['count']:
     db.session.rollback();flash('Los registros cambiaron desde la confirmación. Revisa el filtro antes de volver a intentar.');return redirect(back)
    db.session.commit()
@@ -206,8 +236,8 @@ def delete(id):csrf();db.session.delete(db.get_or_404(Entry,id));db.session.comm
 @protected
 def export():
  out=io.StringIO(newline='');out.write('sep=;\r\n');w=csv.writer(out,delimiter=';',lineterminator='\r\n');w.writerow(HEAD)
- for x in db.session.scalars(filtered().order_by(Entry.day)):
-  vals=[str(getattr(x,k) or '') for k in FIELDS];w.writerow(["'"+v if v.startswith(('=','+','-','@','\t','\r')) else v for v in vals])
+ for x in db.session.execute(filtered().with_only_columns(*(getattr(Entry,k) for k in FIELDS)).order_by(Entry.day,Entry.id).execution_options(yield_per=1000)):
+  vals=[str(v or '') for v in x];w.writerow(["'"+v if v.startswith(('=','+','-','@','\t','\r')) else v for v in vals])
  return Response('\ufeff'+out.getvalue(),content_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename=consumos.csv'})
 @app.get('/exportar-excel')
 @protected
@@ -220,13 +250,13 @@ def export_excel():
  for label in HEAD:
   cell=WriteOnlyCell(ws,value=label);cell.font=Font(bold=True,color='FFFFFF');cell.fill=PatternFill('solid',fgColor='B42318');cell.alignment=Alignment(wrap_text=True);header.append(cell)
  ws.append(header); count=1
- for x in db.session.scalars(filtered().order_by(Entry.day,Entry.id).execution_options(yield_per=1000)):
+ for x in db.session.execute(filtered().with_only_columns(*(getattr(Entry,k) for k in FIELDS)).order_by(Entry.day,Entry.id).execution_options(yield_per=1000)):
   row=[]
-  for key in FIELDS:
-   val=getattr(x,key)
+  for key,val in zip(FIELDS,x):
    cell=WriteOnlyCell(ws,value=val if val is not None else '')
    if key=='day':cell.number_format='dd/mm/yyyy'
-   else:cell.data_type='s';cell.number_format='@'
+   else:cell.data_type='s';
+   if key in ('rut','card'):cell.number_format='@'
    row.append(cell)
   ws.append(row);count+=1
  ws.auto_filter.ref=f'A1:J{count}'

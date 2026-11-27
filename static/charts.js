@@ -133,7 +133,7 @@ chartData.forEach((c, i) => {
         'font-size':12, 'font-weight':700, fill:color, 'pointer-events':'none'
       }, fmt(v), labelLayer);
 
-      const bbox = txt.getBBox();
+      const bbox = {x: cx - fmt(v).length * 3.8, y: ly - 7, width: fmt(v).length * 7.6, height: 14};
       const rect = add('rect', {
         x:bbox.x - 7, y:bbox.y - 4, width:bbox.width + 14, height:bbox.height + 8,
         rx:999, ry:999, fill:'#fff', stroke:color, 'stroke-width':1, opacity:'0.96', filter:`url(#shadow${i})`
