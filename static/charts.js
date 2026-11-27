@@ -1,5 +1,5 @@
 const chartData = JSON.parse(document.getElementById('chart-data').textContent);
-const palette = { TOTAL:'#b42318', DESAYUNO:'#f58220', ALMUERZO:'#2563a6', CENA:'#8f1510' };
+const palette = { TOTAL:'#b42318', DESAYUNO:'#f58220', ALMUERZO:'#2563a6', CENA:'#8f1510', 'Entregadas sin Aramark':'#2563a6','Venta sin Aramark':'#16836c','Sin marca':'#b42318','Total bandejas':'#475467','Entregadas':'#2563a6','Término':'#f58220','Aramark + subcontratos':'#8f1510','Rechazadas':'#b54708' };
 
 function fmt(v){ return Number(v || 0).toLocaleString('es-CL'); }
 
@@ -66,17 +66,19 @@ chartData.forEach((c, i) => {
   add('feDropShadow', {'dx':'0','dy':'2','stdDeviation':'3','flood-color':'#101828','flood-opacity':'0.08'}, undefined, shadow);
 
   const entries = Object.entries(c.series);
-  const maxValue = Math.max(1, ...entries.flatMap(([, values]) => values));
+  const maxValue = entries.reduce((m,[,values])=>values.reduce((a,v)=>Math.max(a,v),m),1);
+  const minValue = entries.reduce((m,[,values])=>values.reduce((a,v)=>Math.min(a,v),m),0);
   const limit = roundedMax(maxValue);
+  const lower = minValue<0 ? -roundedMax(-minValue):0;
   const gridSteps = 5;
   const x = k => c.labels.length === 1 ? (left + right) / 2 : left + (right - left) * k / (c.labels.length - 1);
-  const y = v => bottom - (bottom - top) * v / limit;
+  const y = v => bottom - (bottom - top) * (v-lower) / (limit-lower);
 
   add('line', {x1:left, y1:bottom, x2:right, y2:bottom, stroke:'#d0d5dd', 'stroke-width':1.2});
   add('line', {x1:left, y1:top, x2:left, y2:bottom, stroke:'#d0d5dd', 'stroke-width':1.2});
 
   for(let j = 0; j <= gridSteps; j++){
-    const val = limit * j / gridSteps;
+    const val = lower + (limit-lower) * j / gridSteps;
     const yy = y(val);
     add('line', {x1:left, y1:yy, x2:right, y2:yy, stroke:'#eaecf0', 'stroke-dasharray':'4 5'});
     add('text', {x:left - 10, y:yy + 4, 'text-anchor':'end', 'font-size':11, fill:'#667085'}, fmt(Math.round(val)));
@@ -87,6 +89,7 @@ chartData.forEach((c, i) => {
     add('text', {x:x(k), y:bottom + 24, 'text-anchor':'middle', 'font-size':11, fill:'#667085'}, label);
   });
 
+  if(lower<0)add('line',{x1:left,x2:right,y1:y(0),y2:y(0),stroke:'#98a2b3','stroke-width':1.5});
   const occupied = c.labels.map(() => []);
 
   entries.forEach(([name, values]) => {
@@ -106,7 +109,7 @@ chartData.forEach((c, i) => {
     }, undefined, group);
 
     values.forEach((v, k) => {
-      const msg = `${c.labels[k]} · ${name}: ${fmt(v)} accesos`;
+      const msg = `${c.labels[k]} · ${name}: ${fmt(v)} ${c.unit || "accesos"}`;
       const cx = x(k), cy = y(v);
       const point = add('circle', {
         cx, cy, r:5,

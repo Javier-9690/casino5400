@@ -112,7 +112,9 @@ def dashboard():
   conclusions.append(f'{missing:,} registros sin hora quedan fuera del análisis horario. Los accesos son una aproximación al consumo, no una confirmación de entrega de raciones.')
  dates=sorted(days); hs=[f'{i:02}' for i in range(24)]
  charts=[dict(title='Evolución diaria · Total de accesos',labels=dates,series={'TOTAL':[sum(days[d].values()) for d in dates]}),dict(title='Evolución diaria por servicio',labels=dates,series={s:[days[d][s] for d in dates] for s in SERVICES}),dict(title='Demanda por hora',labels=hs,series={s:[hours[h][s] for h in hs] for s in SERVICES})]
- return render_template('dashboard.html',n=n,totals=totals,people=people,days=len(days),charts=charts,companies=companies.most_common(12),kinds=kinds.most_common(),gates=gates.most_common(),conclusions=conclusions,choices=db.session.scalars(select(Entry.company).distinct().order_by(Entry.company)).all())
+ tray=tray_summary(request.args)
+ charts.extend(tray['charts'])
+ return render_template('dashboard.html',tray=tray,n=n,totals=totals,people=people,days=len(days),charts=charts,companies=companies.most_common(12),kinds=kinds.most_common(),gates=gates.most_common(),conclusions=conclusions,choices=db.session.scalars(select(Entry.company).distinct().order_by(Entry.company)).all())
 # One background import per instance; database records are committed atomically.
 _jobs={}
 _job_lock=threading.Lock()
@@ -262,4 +264,9 @@ def export_excel():
  ws.auto_filter.ref=f'A1:J{count}'
  out=io.BytesIO();wb.save(out)
  return Response(out.getvalue(),mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename=consumos.xlsx'})
+from trays import install as install_trays, migrate_supervisors
+tray_summary=install_trays(app,db,protected,csrf,SERVICES)
+with app.app_context():
+ db.create_all()
+ migrate_supervisors(db)
 if __name__=='__main__':app.run(port=8000)
