@@ -1,6 +1,7 @@
 from datetime import date
 from collections import defaultdict
 from sqlalchemy import select, func, UniqueConstraint, CheckConstraint, inspect, text
+from sqlalchemy.exc import IntegrityError
 from flask import request, render_template, redirect, url_for, flash, abort, session
 import os, secrets
 
@@ -82,18 +83,23 @@ def install(app,db,protected,csrf,services):
                 if edit and row is None:raise ValueError('Registro no encontrado.')
                 existing=db.session.scalar(select(Tray).where(Tray.day==day,Tray.service==service))
                 if existing and (row is None or existing.id!=row.id):raise ValueError('Ya existe un registro para esa fecha y servicio. Utiliza Editar.')
-                if row is None:row=Tray();db.session.add(row)
+                if row is None:row=Tray()
                 supervisor=request.form.get('supervisor','')
                 active=db.session.scalar(select(Supervisor).where(Supervisor.name==supervisor,Supervisor.active.is_(True)))
                 if not supervisor or (active is None and supervisor!=row.supervisor):raise ValueError('Selecciona un supervisor disponible.')
                 row.day=day;row.service=service;row.supervisor=supervisor
                 for k,v in zip(FIELDS,vals):setattr(row,k,v)
+                # Attach only after all mandatory fields have been set. A SELECT
+                # on the supervisor otherwise triggers autoflush of an empty row.
+                db.session.add(row)
                 db.session.commit();flash('Control de bandejas guardado correctamente.')
                 return redirect(url_for('trays_page'))
             except (ValueError,KeyError) as e:
                 db.session.rollback();flash(str(e) or 'Revisa los campos.')
+            except IntegrityError:
+                db.session.rollback();app.logger.exception('Restricción de base de datos al guardar bandejas');flash('No se guardó el control: existe un duplicado o una restricción de datos. Revisa fecha, servicio y cantidades.')
             except Exception:
-                db.session.rollback();app.logger.exception('Error guardando bandejas');flash('No se pudo guardar el registro. Revisa si existe un duplicado.')
+                db.session.rollback();app.logger.exception('Error guardando bandejas');flash('No se guardó el control por un error de base de datos. Consulta los logs de Render.')
         edit=request.args.get('edit',type=int)
         row=db.session.get(Tray,edit) if edit else None
         page=max(1,request.args.get('page',1,type=int))

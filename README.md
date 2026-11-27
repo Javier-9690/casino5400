@@ -32,3 +32,6 @@ Nuevo módulo /bandejas, con un control editable por fecha y servicio. La tabla 
 
 ## V14 — Supervisores de bandejas
 Selector obligatorio en nuevos controles; catálogo administrable en Control de bandejas. Retirar un supervisor no modifica registros históricos. Los controles previos quedan Sin asignar hasta editarlos. La migración agrega la columna supervisor sin borrar datos y configura las dos opciones iniciales una sola vez.
+
+## V15 - Corrección de guardado de bandejas
+Se valida el supervisor antes de adjuntar el nuevo control a la sesión SQLAlchemy, evitando una inserción prematura por autoflush. Se conservan los datos y las tablas existentes.
