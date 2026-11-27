@@ -93,6 +93,7 @@ def install(app,db,protected,csrf,services):
                 # on the supervisor otherwise triggers autoflush of an empty row.
                 db.session.add(row)
                 db.session.commit();flash('Control de bandejas guardado correctamente.')
+                session['tray_entry_day']=day.isoformat()
                 return redirect(url_for('trays_page'))
             except (ValueError,KeyError) as e:
                 db.session.rollback();flash(str(e) or 'Revisa los campos.')
@@ -104,7 +105,7 @@ def install(app,db,protected,csrf,services):
         row=db.session.get(Tray,edit) if edit else None
         page=max(1,request.args.get('page',1,type=int))
         pag=db.paginate(query(request.args).order_by(Tray.day.desc(),Tray.service),page=page,per_page=50,error_out=False)
-        return render_template('trays.html',rows=pag.items,pag=pag,edit=row,fields=FIELDS,labels=LABELS,supervisors=db.session.scalars(select(Supervisor).where(Supervisor.active.is_(True)).order_by(Supervisor.name)).all(),today=date.today().isoformat(),form=request.form if request.method=='POST' else None)
+        return render_template('trays.html',rows=pag.items,pag=pag,edit=row,fields=FIELDS,labels=LABELS,supervisors=db.session.scalars(select(Supervisor).where(Supervisor.active.is_(True)).order_by(Supervisor.name)).all(),today=session.get('tray_entry_day',date.today().isoformat()),form=request.form if request.method=='POST' else None)
     @app.post('/bandejas/eliminar/<int:id>')
     @protected
     def trays_delete(id):

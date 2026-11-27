@@ -35,3 +35,6 @@ Selector obligatorio en nuevos controles; catálogo administrable en Control de 
 
 ## V15 - Corrección de guardado de bandejas
 Se valida el supervisor antes de adjuntar el nuevo control a la sesión SQLAlchemy, evitando una inserción prematura por autoflush. Se conservan los datos y las tablas existentes.
+
+## V16 — Fecha persistente en control de bandejas
+Tras guardar correctamente un control, la fecha queda seleccionada durante la sesión de acceso. Las cantidades se limpian y los demás campos mantienen su comportamiento anterior. No requiere cambios de base de datos.
