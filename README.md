@@ -20,3 +20,6 @@ En Registros, aplica filtros y selecciona «Eliminar registros filtrados». Se m
 
 ## V10: exportación
 Excel (.xlsx) con columnas separadas, encabezados, autofiltro, fechas y RUT/tarjetas como texto. CSV con BOM UTF-8 y directiva sep=; para Excel de escritorio; otros lectores CSV pueden requerir omitir la primera línea. Ambos respetan los filtros aplicados y exportan todas las páginas.
+
+## V11: acceso móvil
+Mantener SECRET_KEY fija en Render y acceder mediante HTTPS. Las páginas no se almacenan en caché. Si el token CSRF caduca, se presenta un formulario actualizado; no se autentica una solicitud sin token válido. Permitir cookies propias del sitio.

@@ -37,12 +37,24 @@ def protected(f):
   if not session.get('auth'): return redirect(url_for('login'))
   return f(*a,**k)
  return inner
+@app.after_request
+def prevent_auth_cache(response):
+ response.headers['Cache-Control']='no-store, private, max-age=0'
+ response.headers['Pragma']='no-cache'
+ return response
 @app.route('/login',methods=['GET','POST'])
 def login():
  if request.method=='POST':
-  csrf(); password=os.getenv('ADMIN_PASSWORD')
-  if password and secrets.compare_digest(request.form.get('password',''),password): session.clear();session['auth']=True;return redirect(url_for('dashboard'))
-  flash('Clave incorrecta o ADMIN_PASSWORD no configurada.')
+  expected=session.get('csrf','')
+  supplied=request.form.get('csrf','')
+  if not expected or not secrets.compare_digest(expected.encode('utf-8'),supplied.encode('utf-8')):
+   session['csrf']=secrets.token_hex(24)
+   return render_template('login.html',login_error='La sesión de seguridad caducó o el navegador no guardó la cookie. Vuelve a ingresar la clave. Si se repite, abre la dirección HTTPS directamente en Chrome o Safari y permite las cookies.'), 200
+  password=os.getenv('ADMIN_PASSWORD')
+  if password and secrets.compare_digest(request.form.get('password','').encode('utf-8'),password.encode('utf-8')):
+   session.clear();session['auth']=True;session['csrf']=secrets.token_hex(24);return redirect(url_for('dashboard'),code=303)
+  return render_template('login.html',login_error='Clave incorrecta o ADMIN_PASSWORD no configurada.')
+ if session.get('auth'):return redirect(url_for('dashboard'))
  return render_template('login.html')
 @app.post('/logout')
 def logout(): csrf();session.clear();return redirect(url_for('login'))
